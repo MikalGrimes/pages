@@ -40,18 +40,41 @@ h1{font-size:1.1rem;margin:4px 2px;font-weight:600;display:flex;justify-content:
 .light{margin-top:14px}
 .lh{display:flex;justify-content:space-between;margin-bottom:6px;font-size:.95rem}
 .lh b{font-weight:600}
-.trk{position:relative;height:44px;border-radius:22px;overflow:hidden;border:1px solid var(--line)}
-.segs{position:absolute;inset:0;display:flex}
-.segs i{flex:1}
-.trk input{position:absolute;inset:0;width:100%;height:100%;margin:0;background:transparent;
-  -webkit-appearance:none;appearance:none;cursor:pointer;touch-action:pan-y}
-.trk input:disabled{opacity:.5;cursor:default}
-.trk input::-webkit-slider-runnable-track{background:transparent;height:44px}
-.trk input::-webkit-slider-thumb{-webkit-appearance:none;width:36px;height:36px;border-radius:50%;
-  background:var(--thumb,#888);border:3px solid #fff;box-shadow:0 1px 6px rgba(0,0,0,.45);margin-top:4px}
-.trk input::-moz-range-track{background:transparent;height:44px}
-.trk input::-moz-range-thumb{width:30px;height:30px;border-radius:50%;background:var(--thumb,#888);
-  border:3px solid #fff;box-shadow:0 1px 6px rgba(0,0,0,.45)}
+.sl{position:relative;display:flex;align-items:center;gap:18px;height:48px;touch-action:pan-y;
+  user-select:none;-webkit-user-select:none;cursor:pointer;outline:none}
+.sl.dis{opacity:.5;pointer-events:none}
+.well{flex:0 0 48px;height:48px;border-radius:24px;display:grid;place-items:center;color:var(--muted);
+  border:1px solid var(--line);background:color-mix(in srgb, var(--muted) 14%, var(--card))}
+.bar{flex:1;height:44px;border-radius:22px;overflow:hidden;display:flex;border:1px solid var(--line)}
+.bar i{flex:1}
+.thumb{position:absolute;left:0;top:6px;width:36px;height:36px;border-radius:50%;pointer-events:none;
+  background:var(--thumb,#888);border:3px solid #fff;box-shadow:0 1px 6px rgba(0,0,0,.45);
+  display:grid;place-items:center;color:#fff;transition:transform .18s ease;will-change:transform}
+.thumb.drag{transition:none}
+.thumb svg{display:none}
+.thumb.off svg{display:block}
+.sl:focus-visible .thumb{outline:2px solid var(--accent);outline-offset:3px}
+#freeze summary{display:flex;justify-content:space-between;align-items:center;cursor:pointer;list-style:none;
+  color:var(--muted);font-size:.8rem}
+#freeze summary::-webkit-details-marker{display:none}
+#freeze summary b{font-weight:600}
+#freeze summary b.warn{color:var(--hot)}
+#freeze summary::after{content:"\25B8";margin-left:8px}
+#freeze[open] summary::after{content:"\25BE"}
+#freeze[open] summary{margin-bottom:8px}
+#freeze.active{border:2px solid var(--hot);
+  background:color-mix(in srgb, var(--hot) 12%, var(--card));
+  box-shadow:0 0 0 4px color-mix(in srgb, var(--hot) 22%, transparent)}
+#freeze.active summary{color:var(--hot);font-size:1.05rem;font-weight:700;cursor:default}
+#freeze.active summary b{font-weight:800;text-transform:uppercase;letter-spacing:.04em}
+#freeze.active summary::after{content:""}
+#freeze.active summary span::before{content:"\2744\FE0F  "}
+#freeze.active #frzNote{font-size:.95rem;font-weight:600}
+.frz{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-top:1px solid var(--line);font-size:.95rem}
+.frz span{color:var(--muted)}
+.frz b{font-weight:600;text-align:right}
+.frz b.warn{color:var(--hot)}
+#frzNote{display:none;margin-top:8px;font-size:.85rem;color:var(--hot)}
 #msg{min-height:1.3em;text-align:center;font-size:.85rem;color:var(--bad)}
 </style>
 </head>
@@ -78,6 +101,14 @@ h1{font-size:1.1rem;margin:4px 2px;font-weight:600;display:flex;justify-content:
 
   <div class="card" id="lights"><div class="label">Lights &middot; slide from Off to a color</div></div>
 
+  <details class="card" id="freeze">
+    <summary><span>Freeze protection</span><b id="frzSummary">--</b></summary>
+    <div class="frz"><span>Freeze mode</span><b id="frzMode">--</b></div>
+    <div class="frz"><span>Protection enabled</span><b id="frzProt">--</b></div>
+    <div class="frz"><span>Air temperature</span><b id="frzAir">--</b></div>
+    <div id="frzNote">Freeze mode is running, so the controller may switch the hot tub off.</div>
+  </details>
+
   <div id="msg"></div>
 </main>
 
@@ -88,12 +119,15 @@ const HOSTS  = ["pentair.local", "192.168.1.46"];
 const PORT   = 6680;             // plain (non-TLS) WebSocket
 const SPA_CIRCUIT = "C0001";     // "Spa" circuit
 const SPA_BODY    = "B1202";     // Spa body (holds temperatures)
+const POOL_CIRCUIT = "C0006";    // "Pool" circuit
+const FREEZE_MODE  = "_FEA2";    // "Freeze" object: STATUS is ON while freeze mode is running
+const AIR_SENSOR   = "_A135";    // outdoor air sensor (PROBE = temperature)
 const MIN_SET = 80, MAX_SET = 104; // limits for the set-temperature buttons (deg F)
 // Lights. "code" is the value the controller uses in the USE field; null = off.
 // Edit this list to add, remove or reorder the presets on the slider.
 const LIGHTS = [
-  {id:"C0005", label:"Pool light"},
-  {id:"C0008", label:"Hot Tub light"}
+  {id:"C0008", label:"Hot Tub light"},
+  {id:"C0005", label:"Pool light"}
 ];
 const SHOW = "linear-gradient(90deg,#e5383b,#f5a623,#2fb351,#2b6fe0,#c63fc0)";
 const COLORS = [
@@ -113,6 +147,8 @@ let ws = null, seq = 0, retry = null, poll = null, hostIdx = 0;
 const sent = {};   // recent requests by messageID, used to explain controller errors
 let spaOn = null, curTemp = null, lastTemp = null, target = null, htmode = "0";
 let sendTimer = null, pendingTarget = false;
+let frzWasActive = false;
+let frzActive = null, frzSpa = null, frzPool = null, airTemp = null;
 
 function setMsg(t){ $("msg").textContent = t || ""; }
 
@@ -161,7 +197,10 @@ function send(obj){
 
 function watchList(){
   return [
-    {objnam:SPA_CIRCUIT, keys:["STATUS"]},
+    {objnam:SPA_CIRCUIT, keys:["STATUS","FREEZE"]},
+    {objnam:POOL_CIRCUIT, keys:["FREEZE"]},
+    {objnam:FREEZE_MODE, keys:["STATUS"]},
+    {objnam:AIR_SENSOR, keys:["PROBE"]},
     {objnam:SPA_BODY, keys:["STATUS","TEMP","LSTTMP","LOTMP","HTMODE"]},
     ...LIGHTS.map(L => ({objnam:L.id, keys:["STATUS","USE"]}))
   ];
@@ -186,6 +225,10 @@ function handle(m){
     const ls = LS[o.objnam];
     if(ls){ if("STATUS" in p) ls.status = p.STATUS; if("USE" in p) ls.use = p.USE; }
     if(o.objnam === SPA_CIRCUIT && "STATUS" in p){ spaOn = (p.STATUS === "ON"); }
+    if(o.objnam === SPA_CIRCUIT && "FREEZE" in p) frzSpa = p.FREEZE;
+    if(o.objnam === POOL_CIRCUIT && "FREEZE" in p) frzPool = p.FREEZE;
+    if(o.objnam === FREEZE_MODE && "STATUS" in p) frzActive = (p.STATUS === "ON");
+    if(o.objnam === AIR_SENSOR && "PROBE" in p) airTemp = num(p.PROBE);
     if(o.objnam === SPA_BODY){
       if("TEMP"   in p) curTemp  = num(p.TEMP);
       if("LSTTMP" in p) lastTemp = num(p.LSTTMP);
@@ -195,6 +238,7 @@ function handle(m){
   });
   render();
   renderLights();
+  renderFreeze();
 }
 
 const num =v => { const n = parseInt(v, 10); return isNaN(n) ? null : n; };
@@ -246,39 +290,111 @@ $("down").onclick = () => nudge(-1);
 // ---- Lights --------------------------------------------------------------
 const LS = {};   // per-light state, keyed by circuit id
 
+const POWER_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" ' +
+  'stroke-width="2.4" stroke-linecap="round"><path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg>';
+const THUMB = 36;   // thumb diameter in px
+
 function buildLights(){
   LIGHTS.forEach(L => {
-    const st = LS[L.id] = {status:null, use:null, busy:false, timer:null};
+    const st = LS[L.id] = {status:null, use:null, busy:false, timer:null, idx:0, cur:0, drag:false};
     const row = document.createElement("div");
     row.className = "light";
     row.innerHTML =
       `<div class="lh"><span>${L.label}</span><b>--</b></div>` +
-      `<div class="trk"><div class="segs">${COLORS.map(c => `<i style="background:${c.css}"></i>`).join("")}</div>` +
-      `<input type="range" min="0" max="${COLORS.length-1}" step="1" value="0" disabled aria-label="${L.label}"></div>`;
+      `<div class="sl dis" tabindex="0" role="slider" aria-label="${L.label}" aria-valuemin="0" ` +
+        `aria-valuemax="${COLORS.length-1}" aria-valuenow="0" aria-valuetext="Off">` +
+        `<div class="well">${POWER_SVG}</div>` +
+        `<div class="bar">${COLORS.slice(1).map(c => `<i style="background:${c.css}"></i>`).join("")}</div>` +
+        `<div class="thumb off">${POWER_SVG}</div>` +
+      `</div>`;
     $("lights").appendChild(row);
-    st.input = row.querySelector("input");
+    st.sl    = row.querySelector(".sl");
+    st.well  = row.querySelector(".well");
+    st.bar   = row.querySelector(".bar");
+    st.thumb = row.querySelector(".thumb");
     st.name  = row.querySelector("b");
     paint(st, 0);
-    st.input.addEventListener("input", () => {
-      const i = +st.input.value;
+
+    const move = ev => {
+      const x = Math.min(stopX(st, COLORS.length-1), Math.max(stopX(st, 0), ev.clientX - st.sl.getBoundingClientRect().left));
+      st.thumb.style.transform = `translateX(${x - THUMB/2}px)`;       // follow the finger
+      const i = nearestStop(st, x);
+      if(i !== st.idx) paint(st, i, null, null, false);                 // update label and color as it passes stops
+    };
+    st.sl.addEventListener("pointerdown", ev => {
+      if(st.sl.classList.contains("dis")) return;
+      st.sl.setPointerCapture(ev.pointerId);
+      st.drag = true; st.busy = true;
+      st.thumb.classList.add("drag");
+      move(ev);
+    });
+    st.sl.addEventListener("pointermove", ev => { if(st.drag) move(ev); });
+    const end = () => {
+      if(!st.drag) return;
+      st.drag = false;
+      st.thumb.classList.remove("drag");
+      paint(st, st.idx);                                                // snap to the stop
+      commitIfChanged(L, st);
+    };
+    st.sl.addEventListener("pointerup", end);
+    st.sl.addEventListener("pointercancel", end);
+
+    st.sl.addEventListener("keydown", ev => {
+      const last = COLORS.length - 1;
+      let i = st.idx;
+      if(ev.key === "ArrowRight" || ev.key === "ArrowUp") i = Math.min(last, i + 1);
+      else if(ev.key === "ArrowLeft" || ev.key === "ArrowDown") i = Math.max(0, i - 1);
+      else if(ev.key === "Home") i = 0;
+      else if(ev.key === "End") i = last;
+      else return;
+      ev.preventDefault();
       st.busy = true;
       paint(st, i);
       clearTimeout(st.timer);
-      st.timer = setTimeout(() => commitLight(L, st, i), 300);  // send once the slider pauses
+      st.timer = setTimeout(() => commitIfChanged(L, st), 400);         // send once the keys pause
     });
   });
+  window.addEventListener("resize", () => LIGHTS.forEach(L => placeThumb(LS[L.id])));
+  requestAnimationFrame(() => LIGHTS.forEach(L => placeThumb(LS[L.id])));
 }
 
-function paint(st, i, label){
-  st.input.value = i;
-  st.input.style.setProperty("--thumb", COLORS[i].css);
-  st.name.textContent = label || COLORS[i].name;
+// Centre of stop i, in pixels from the left edge of the slider: Off is in its own well, colors are on the bar.
+function stopX(st, i){
+  if(i === 0) return st.well.offsetLeft + st.well.offsetWidth / 2;
+  const seg = st.bar.offsetWidth / (COLORS.length - 1);
+  return st.bar.offsetLeft + (i - 0.5) * seg;
+}
+function nearestStop(st, x){
+  let best = 0, bd = Infinity;
+  for(let i = 0; i < COLORS.length; i++){
+    const d = Math.abs(stopX(st, i) - x);
+    if(d < bd){ bd = d; best = i; }
+  }
+  return best;
+}
+function placeThumb(st){ st.thumb.style.transform = `translateX(${stopX(st, st.idx) - THUMB/2}px)`; }
+
+function paint(st, i, label, css, place = true){
+  st.idx = i;
+  st.thumb.style.setProperty("--thumb", css || COLORS[i].css);
+  st.thumb.classList.toggle("off", i === 0);
+  const text = label || COLORS[i].name;
+  st.name.textContent = text;
+  st.sl.setAttribute("aria-valuenow", i);
+  st.sl.setAttribute("aria-valuetext", text);
+  if(place) placeThumb(st);
+}
+
+function commitIfChanged(L, st){
+  if(st.idx === st.cur){ st.busy = false; renderLights(); return; }   // nothing to send
+  commitLight(L, st, st.idx);
 }
 
 function commitLight(L, st, i){
   const c = COLORS[i];
   const params = c.code ? {ACT:c.code, STATUS:"ON"} : {STATUS:"OFF"};
   send({command:"SetParamList", objectList:[{objnam:L.id, params}]});
+  st.cur = i;
   // Re-read afterwards so the slider always shows what the controller actually did.
   setTimeout(() => { st.busy = false; fetchAll(); }, 1200);
 }
@@ -286,13 +402,38 @@ function commitLight(L, st, i){
 function renderLights(){
   LIGHTS.forEach(L => {
     const st = LS[L.id];
-    st.input.disabled = (st.status === null);
+    st.sl.classList.toggle("dis", st.status === null);
     if(st.busy || st.status === null) return;
-    if(st.status !== "ON"){ paint(st, 0); return; }
+    if(st.status !== "ON"){ st.cur = 0; paint(st, 0); return; }
     const i = COLORS.findIndex(c => c.code === st.use);
-    if(i > 0) paint(st, i);
-    else paint(st, +st.input.value || 0, st.use || "On");   // a color not in the list
+    if(i > 0){ st.cur = i; paint(st, i); }
+    else { st.cur = st.idx || 1; paint(st, st.idx || 1, st.use || "On", "#888"); }   // a color not in the list
   });
+}
+
+// While freeze mode is running the box stays open; the header does not collapse it.
+$("freeze").querySelector("summary").addEventListener("click", e => { if(frzActive === true) e.preventDefault(); });
+
+function renderFreeze(){
+  const sum = $("frzSummary");
+  sum.textContent = frzActive === null ? "" : (frzActive ? "Active" : "Not active");
+  sum.classList.toggle("warn", frzActive === true);
+  $("freeze").classList.toggle("active", frzActive === true);
+  if(frzActive === true) $("freeze").open = true;   // stays open while freeze mode is running
+  if(frzActive === false && frzWasActive) $("freeze").open = false;   // collapse again once it ends
+  frzWasActive = (frzActive === true);
+
+  const mode = $("frzMode");
+  mode.textContent = frzActive === null ? "--" : (frzActive ? "Active" : "Not active");
+  mode.classList.toggle("warn", frzActive === true);
+  $("frzNote").style.display = frzActive ? "block" : "none";
+
+  const prot = $("frzProt");
+  const word = v => v === "ON" ? "on" : (v === "OFF" ? "OFF" : "--");
+  prot.textContent = "Hot Tub: " + word(frzSpa) + " \u00b7 Pool: " + word(frzPool);
+  prot.classList.toggle("warn", frzSpa === "OFF" || frzPool === "OFF");
+
+  $("frzAir").textContent = airTemp != null ? airTemp + "\u00b0" : "--";
 }
 
 buildLights();
