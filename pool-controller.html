@@ -247,12 +247,14 @@ function render(){
   const ready = spaOn !== null;
   $("power").disabled = !ready;
   $("power").classList.toggle("on", !!spaOn);
-  $("power").textContent = spaOn ? "Hot Tub is ON – tap to turn off" : "Hot Tub is OFF – tap to turn on";
+  const frzRun = (frzActive === true && spaOn === true && (!htmode || htmode === "0"));   // circulating only
+  $("power").textContent = frzRun ? "Running for freeze protection – tap to turn off"
+    : spaOn ? "Hot Tub is ON – tap to turn off" : "Hot Tub is OFF – tap to turn on";
 
   if(spaOn){
     $("curLabel").textContent = "Water";
     $("cur").textContent = curTemp != null ? curTemp + "°" : "--";
-    $("state").textContent = (htmode && htmode !== "0") ? "Heating" : "On";
+    $("state").textContent = (htmode && htmode !== "0") ? "Heating" : frzRun ? "Freeze protection (not heating)" : "On";
   } else {
     $("curLabel").textContent = "Last water reading";
     $("cur").textContent = lastTemp != null ? lastTemp + "°" : "--";
@@ -267,6 +269,8 @@ function render(){
 $("power").onclick = () => {
   if(spaOn === null) return;
   const want = spaOn ? "OFF" : "ON";
+  if(want === "OFF" && frzActive === true &&
+     !confirm("Freeze protection is active. The controller runs the hot tub to keep the water from freezing, and may turn it back on. Turn it off anyway?")) return;
   if(send({command:"SetParamList", objectList:[{objnam:SPA_CIRCUIT, params:{STATUS:want}}]})){
     $("state").textContent = want === "ON" ? "Turning on…" : "Turning off…";
     setTimeout(fetchAll, 1500);   // confirm the change took effect
